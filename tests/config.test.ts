@@ -3,7 +3,7 @@ import { mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ConfigSource, EMPTY_CONFIG, keysChanged, MAX_ENTITIES, normalizeConfig, normalizeEntities } from '../src/config.ts';
+import { ConfigSource, EMPTY_CONFIG, keysChanged, MAX_ENTITIES, MAX_ENTITIES_LIMIT, normalizeConfig, normalizeEntities } from '../src/config.ts';
 
 test('entities accept objects and bare ids, drop malformed and duplicate ones, cap the count', () => {
   assert.deepEqual(normalizeEntities(undefined), []);
@@ -69,4 +69,34 @@ test('the key set changes when an entity is added, removed or relabelled, not wh
   assert.equal(keysChanged(a, normalizeConfig({ entities: [{ entity: 'light.a', label: 'B' }, 'light.b'] }, {})), true, 'relabelled');
   assert.equal(keysChanged(a, normalizeConfig({ entities: [{ entity: 'light.a', label: 'A' }] }, {})), true, 'removed');
   assert.equal(keysChanged(a, normalizeConfig({ entities: [{ entity: 'light.a', label: 'A' }, 'light.b', 'light.c'] }, {})), true, 'added');
+});
+
+test('group is an optional picker folder path; "###" nests, blank segments are dropped', () => {
+  const [plain, nested, messy, blank] = normalizeEntities([
+    'light.a',
+    { entity: 'light.b', group: 'First Floor###Kitchen' },
+    { entity: 'light.c', group: ' First Floor ### ###Kitchen ' },
+    { entity: 'light.d', group: ' ### ' },
+  ]);
+  assert.equal(plain?.group, undefined);
+  assert.equal(nested?.group, 'First Floor###Kitchen');
+  assert.equal(messy?.group, 'First Floor###Kitchen');
+  assert.equal(blank?.group, undefined);
+  assert.equal('group' in (plain ?? {}), false, 'no group key unless one is set');
+});
+
+test('maxEntities raises the key cap, within limits', () => {
+  const many = Array.from({ length: 300 }, (_, i) => `light.l${i}`);
+  assert.equal(normalizeConfig({ entities: many }, {}).entities.length, MAX_ENTITIES, 'default cap');
+  assert.equal(normalizeConfig({ entities: many, maxEntities: 256 }, {}).entities.length, 256);
+  assert.equal(normalizeConfig({ entities: many, maxEntities: 256 }, {}).maxEntities, 256);
+  assert.equal(normalizeConfig({ maxEntities: 100_000 }, {}).maxEntities, MAX_ENTITIES_LIMIT, 'clamped to the hard limit');
+  for (const bad of [0, -5, 2.5, '128', null]) assert.equal(normalizeConfig({ maxEntities: bad }, {}).maxEntities, MAX_ENTITIES, `ignores ${String(bad)}`);
+});
+
+test('moving a key to another picker folder counts as a key change', () => {
+  const a = normalizeConfig({ entities: [{ entity: 'light.a', group: 'Kitchen' }] }, {});
+  assert.equal(keysChanged(a, normalizeConfig({ entities: [{ entity: 'light.a', group: 'Kitchen' }] }, {})), false);
+  assert.equal(keysChanged(a, normalizeConfig({ entities: [{ entity: 'light.a', group: 'Office' }] }, {})), true, 'moved');
+  assert.equal(keysChanged(a, normalizeConfig({ entities: ['light.a'] }, {})), true, 'back to the default folder');
 });

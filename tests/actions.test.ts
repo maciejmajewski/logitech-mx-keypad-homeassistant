@@ -90,6 +90,13 @@ test('action names and groups derive from the entity id', () => {
   assert.equal(groupFor('input_boolean.x'), 'Home Assistant input booleans');
 });
 
+test('an entity with a group goes into that picker folder instead of its domain folder', () => {
+  const store = new Store(normalizeConfig({ entities: ['light.a', { entity: 'light.b', group: 'First Floor###Kitchen' }] }, {}));
+  const [plain, grouped] = createActions(store);
+  assert.equal(plain?.groupName, 'Home Assistant lights');
+  assert.equal(grouped?.groupName, 'First Floor###Kitchen');
+});
+
 test('the connection key reflects the status and reconnects on press', () => {
   const store = new Store(config);
   const { caller, calls } = fakeCaller();

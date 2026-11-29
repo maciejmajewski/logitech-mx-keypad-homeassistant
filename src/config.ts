@@ -11,8 +11,11 @@ import { join } from 'node:path';
 
 export const CONFIG_PATH = process.env.HOME_ASSISTANT_CONFIG ?? join(homedir(), '.config/logitech-options-plus-home-assistant/config.json');
 
-// Sanity cap on configured entities (one action each).
+// Default cap on configured entities (one action each); `maxEntities` in the
+// config raises it up to MAX_ENTITIES_LIMIT. Options+ has been seen handling a
+// couple of hundred actions from one plugin without trouble.
 export const MAX_ENTITIES = 64;
+export const MAX_ENTITIES_LIMIT = 512;
 
 export type EntitySpec = {
   // Home Assistant entity id, e.g. "light.kitchen".
@@ -26,6 +29,9 @@ export type EntitySpec = {
   service: string | undefined;
   // Extra service data merged into the call.
   data: Record<string, unknown> | undefined;
+  // Picker folder for the key, e.g. "First Floor###Kitchen"; "###" nests
+  // folders. Defaults to a folder per domain ("Home Assistant lights").
+  group?: string;
 };
 
 export type Config = {
@@ -35,10 +41,12 @@ export type Config = {
   token: string | undefined;
   // How long to wait before reconnecting after a drop, in ms (default 3000).
   reconnectMs: number;
+  // How many entities get keys (default MAX_ENTITIES).
+  maxEntities: number;
   entities: EntitySpec[];
 };
 
-export const EMPTY_CONFIG: Config = { url: undefined, token: undefined, reconnectMs: 3000, entities: [] };
+export const EMPTY_CONFIG: Config = { url: undefined, token: undefined, reconnectMs: 3000, maxEntities: MAX_ENTITIES, entities: [] };
 
 export function loadRaw(path = CONFIG_PATH): Record<string, unknown> {
   if (!existsSync(path)) return {};
@@ -55,7 +63,16 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-export function normalizeEntities(raw: unknown): EntitySpec[] {
+// A folder path for the picker: trimmed segments joined by "###", empty
+// segments dropped.
+function groupPath(value: unknown): string | undefined {
+  const text = str(value);
+  if (!text) return undefined;
+  const parts = text.split('###').map((part) => part.trim()).filter(Boolean);
+  return parts.length ? parts.join('###') : undefined;
+}
+
+export function normalizeEntities(raw: unknown, max = MAX_ENTITIES): EntitySpec[] {
   if (!Array.isArray(raw)) return [];
   const specs: EntitySpec[] = [];
   const seen = new Set<string>();
@@ -63,7 +80,7 @@ export function normalizeEntities(raw: unknown): EntitySpec[] {
     // A bare string is just the entity id.
     const obj = typeof item === 'string' ? { entity: item } : item;
     if (!obj || typeof obj !== 'object') continue;
-    const { entity, label, icon, service, data } = obj as Record<string, unknown>;
+    const { entity, label, icon, service, data, group } = obj as Record<string, unknown>;
     const id = str(entity)?.toLowerCase();
     if (!id || !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(id)) {
       if (entity !== undefined) console.warn(`config: "${String(entity)}" is not an entity id (domain.object_id); skipped`);
@@ -75,6 +92,7 @@ export function normalizeEntities(raw: unknown): EntitySpec[] {
     }
     seen.add(id);
     const svc = str(service);
+    const folder = groupPath(group);
     if (svc && !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(svc)) console.warn(`config: service "${svc}" for ${id} is not domain.service; ignored`);
     specs.push({
       entity: id,
@@ -82,10 +100,16 @@ export function normalizeEntities(raw: unknown): EntitySpec[] {
       icon: str(icon),
       service: svc && /^[a-z0-9_]+\.[a-z0-9_]+$/.test(svc) ? svc : undefined,
       data: data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : undefined,
+      ...(folder ? { group: folder } : {}),
     });
   }
-  if (specs.length > MAX_ENTITIES) console.warn(`config: only the first ${MAX_ENTITIES} entities get keys`);
-  return specs.slice(0, MAX_ENTITIES);
+  if (specs.length > max) console.warn(`config: only the first ${max} entities get keys (raise "maxEntities" for more)`);
+  return specs.slice(0, max);
+}
+
+function maxEntitiesFrom(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) return MAX_ENTITIES;
+  return Math.min(value, MAX_ENTITIES_LIMIT);
 }
 
 // The token the generated config ships with; treated as no token at all so
@@ -104,11 +128,13 @@ export function normalizeConfig(raw: Record<string, unknown>, env: NodeJS.Proces
     }
   }
   const reconnect = typeof raw.reconnectMs === 'number' && raw.reconnectMs >= 500 ? raw.reconnectMs : 3000;
+  const maxEntities = maxEntitiesFrom(raw.maxEntities);
   return {
     url: str(raw.url) ?? str(env.HOME_ASSISTANT_URL),
     token,
     reconnectMs: reconnect,
-    entities: normalizeEntities(raw.entities),
+    maxEntities,
+    entities: normalizeEntities(raw.entities, maxEntities),
   };
 }
 
@@ -148,11 +174,12 @@ export class ConfigSource {
   }
 }
 
-// Whether the set of keys (entity ids and their picker names) differs between
-// two configs. Order does not matter: keys are named after the entity, so a
-// reordered file changes nothing in Options+.
+// Whether the set of keys (entity ids, their picker names and folders) differs
+// between two configs. Order does not matter: keys are named after the entity,
+// so a reordered file changes nothing in Options+. Picker names and folders are
+// only read at registration, so a change to either needs a reload.
 export function keysChanged(a: Config, b: Config): boolean {
-  const key = (c: Config) => c.entities.map((e) => `${e.entity}=${e.label ?? ''}`).sort().join('\n');
+  const key = (c: Config) => c.entities.map((e) => `${e.entity}=${e.label ?? ''}=${e.group ?? ''}`).sort().join('\n');
   return key(a) !== key(b);
 }
 
