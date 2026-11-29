@@ -8,6 +8,7 @@
 //
 // Protocol: https://developers.home-assistant.io/docs/api/websocket/
 import WebSocket from 'ws';
+import type { Registries } from './discover.ts';
 
 export type EntityState = {
   entity_id: string;
@@ -27,7 +28,12 @@ export type SessionHandlers = {
   onReady(info: { version: string }): void;
   // The token was rejected; the caller should not retry quickly.
   onAuthInvalid(message: string): void;
+  // Optional: a floor, area, device or entity registry changed. When set,
+  // the session subscribes to those events after it is ready.
+  onRegistryChanged?(): void;
 };
+
+export const REGISTRY_EVENTS = ['floor_registry_updated', 'area_registry_updated', 'device_registry_updated', 'entity_registry_updated'];
 
 type Incoming =
   | { type: 'auth_required'; ha_version: string }
@@ -55,6 +61,7 @@ export class HaSession {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private subscriptionId: number | undefined;
+  private readonly registrySubscriptions = new Set<number>();
   private version = '';
   ready = false;
 
@@ -98,6 +105,8 @@ export class HaSession {
       case 'event':
         if (msg.id === this.subscriptionId && msg.event.event_type === 'state_changed') {
           this.handlers.onStateChanged(msg.event.data as StateChanged);
+        } else if (this.registrySubscriptions.has(msg.id)) {
+          this.handlers.onRegistryChanged?.();
         }
         return;
       case 'pong': {
@@ -135,7 +144,29 @@ export class HaSession {
       this.handlers.onReady({ version: this.version });
     } catch (error) {
       console.error(`Home Assistant session setup failed: ${(error as Error).message}`);
+      return;
     }
+    if (!this.handlers.onRegistryChanged) return;
+    for (const event_type of REGISTRY_EVENTS) {
+      const id = this.nextId;
+      try {
+        await this.command({ type: 'subscribe_events', event_type });
+        this.registrySubscriptions.add(id);
+      } catch (error) {
+        console.warn(`could not subscribe to ${event_type}: ${(error as Error).message}`);
+      }
+    }
+  }
+
+  // The floor, area, device and entity registries, for auto-discovery.
+  async registries(): Promise<Registries> {
+    const [floors, areas, devices, entities] = await Promise.all([
+      this.command<Registries['floors']>({ type: 'config/floor_registry/list' }),
+      this.command<Registries['areas']>({ type: 'config/area_registry/list' }),
+      this.command<Registries['devices']>({ type: 'config/device_registry/list' }),
+      this.command<Registries['entities']>({ type: 'config/entity_registry/list' }),
+    ]);
+    return { floors, areas, devices, entities };
   }
 
   callService(domain: string, service: string, entityId: string, data: Record<string, unknown> = {}): Promise<unknown> {
@@ -225,6 +256,17 @@ export class HaClient {
     return this.session.callService(domain, service, entityId, data);
   }
 
+  registries(): Promise<Registries> {
+    if (!this.session?.ready) return Promise.reject(new HaError('offline', 'not connected to Home Assistant'));
+    return this.session.registries();
+  }
+
+  // A fresh copy of every state (get_states), for auto-discovery.
+  states(): Promise<EntityState[]> {
+    if (!this.session?.ready) return Promise.reject(new HaError('offline', 'not connected to Home Assistant'));
+    return this.session.command<EntityState[]>({ type: 'get_states' });
+  }
+
   private connect(): void {
     if (this.stopped || this.socket) return;
     this.attempt += 1;
@@ -244,6 +286,7 @@ export class HaClient {
         this.startPings();
         this.handlers.onReady(info);
       },
+      ...(this.handlers.onRegistryChanged ? { onRegistryChanged: () => this.handlers.onRegistryChanged?.() } : {}),
       onAuthInvalid: (message) => {
         // No automatic retry: Home Assistant counts failed logins per IP and
         // can ban the address. The plugin reconnects when the config changes

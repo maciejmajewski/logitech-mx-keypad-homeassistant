@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { HaClient, HaSession, websocketUrl, type EntityState, type SessionHandlers } from '../src/ha.ts';
+import { HaClient, HaSession, REGISTRY_EVENTS, websocketUrl, type EntityState, type SessionHandlers } from '../src/ha.ts';
 
 const light: EntityState = { entity_id: 'light.k', state: 'on', attributes: {} };
 
@@ -63,6 +63,46 @@ test('session: authenticates, fetches states, subscribes, routes events, answers
   session.close('gone');
   await assert.rejects(dropped, /gone/);
   assert.equal(session.ready, false);
+});
+
+test('session: with onRegistryChanged it also subscribes to registry events and reads the registries', async () => {
+  const sent: Record<string, unknown>[] = [];
+  const { h, log } = handlers();
+  let registryChanges = 0;
+  const session = new HaSession((t) => sent.push(JSON.parse(t)), 'tok', { ...h, onRegistryChanged: () => void registryChanges++ }, 1000);
+  const tick = () => new Promise((r) => setImmediate(r));
+  const answer = (id: number, result: unknown = null) => session.receive(JSON.stringify({ id, type: 'result', success: true, result }));
+
+  session.receive(JSON.stringify({ type: 'auth_ok', ha_version: '2026.11.0' }));
+  await tick();
+  answer(1, [light]);
+  await tick();
+  answer(2);
+  await tick();
+  assert.deepEqual(log, [['states', [light]], ['ready', '2026.11.0']], 'ready before the registry subscriptions');
+  for (const [i, event_type] of REGISTRY_EVENTS.entries()) {
+    assert.deepEqual(sent.at(-1), { id: 3 + i, type: 'subscribe_events', event_type });
+    answer(3 + i);
+    await tick();
+  }
+  session.receive(JSON.stringify({ id: 4, type: 'event', event: { event_type: 'area_registry_updated', data: { action: 'update' } } }));
+  session.receive(JSON.stringify({ id: 99, type: 'event', event: { event_type: 'area_registry_updated', data: {} } }));
+  assert.equal(registryChanges, 1, 'only events from the registry subscriptions count');
+
+  const reading = session.registries();
+  const asked = sent.slice(-4).map((m) => m.type);
+  assert.deepEqual(asked, ['config/floor_registry/list', 'config/area_registry/list', 'config/device_registry/list', 'config/entity_registry/list']);
+  const ids = sent.slice(-4).map((m) => m.id as number);
+  answer(ids[0]!, [{ floor_id: 'f', name: 'F' }]);
+  answer(ids[1]!, [{ area_id: 'a', name: 'A', floor_id: 'f' }]);
+  answer(ids[2]!, []);
+  answer(ids[3]!, [{ entity_id: 'light.k', area_id: 'a' }]);
+  assert.deepEqual(await reading, {
+    floors: [{ floor_id: 'f', name: 'F' }],
+    areas: [{ area_id: 'a', name: 'A', floor_id: 'f' }],
+    devices: [],
+    entities: [{ entity_id: 'light.k', area_id: 'a' }],
+  });
 });
 
 test('session: auth_invalid is reported and commands time out', async () => {

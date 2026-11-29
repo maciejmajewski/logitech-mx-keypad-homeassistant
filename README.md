@@ -25,6 +25,8 @@ It was developed and tested on macOS only.
   API, so a light switched from the wall repaints its key within a few hundred milliseconds.
 - A connection key that shows whether the plugin is subscribed and reconnects on press.
 - Configured in one JSON file; edits apply within seconds without restarting Options+.
+- Optional auto-discovery: keys for whole floors or rooms straight from Home Assistant, in
+  picker folders by floor, room and device, kept in sync as the house changes.
 - No native dependencies: a single bundled Node.js file renders the key faces itself.
 
 ## Examples
@@ -158,9 +160,46 @@ an entity is added, removed, relabelled or moved to another `group` the plugin r
 once so the new set of keys registers and the Options+ picker follows (Options+ may need to be
 reopened to refresh its list).
 
+### Auto-discovery
+
+Instead of listing entities by hand, the plugin can build the keys from Home Assistant's
+floors, areas and devices, and keep them in sync:
+
+```json
+{
+  "url": "https://homeassistant.example.pl/",
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "maxEntities": 256,
+  "auto": { "floors": ["Ground Floor", "First Floor"], "stripPrefixes": ["Hue"] }
+}
+```
+
+`"auto": true` takes everything with the defaults. The object form takes:
+
+| Field | Meaning |
+| --- | --- |
+| `floors`, `areas` | Which floors and areas get keys, by name or id. Both empty: all of them. |
+| `domains` | Entity domains that get keys. Default: lights, switches, fans, covers, locks, climate, media players, humidifiers, vacuums, valves, water heaters, sirens, scenes, scripts and input booleans. Buttons are left out unless listed, so maintenance buttons ("Reset filter") don't end up on keys by accident. |
+| `exclude` | Entity ids that never get a key. |
+| `numberFloors` | Prefix floors with their position in Home Assistant, "1. Ground Floor", so the picker keeps Home Assistant's floor order (default `true`). |
+| `stripPrefixes` | Brand names dropped from the start of device names, e.g. `["Hue", "LIFX"]`. |
+
+Each key goes into a picker folder `Floor###Area`, and into `Floor###Area###Device` when the
+device has more than one key. Hidden, disabled, configuration and diagnostic entities are
+skipped. Names lose the area's name: "Kitchen Ceiling Lights" in the Kitchen folder shows as
+"Ceiling Lights". Add other names a room goes by (say "Study" for "Office") as **aliases** on
+the area in Home Assistant, and they are dropped too.
+
+Entries in `entities` still work alongside `auto` and win over discovered ones, which is how
+to give a discovered key a custom label, icon or service. The discovered list is cached in
+`discovered.json` next to the config, so keys register at startup before Home Assistant is
+reachable. When an area, device or entity changes in Home Assistant, the plugin updates the
+list and restarts itself once.
+
 ### Picker folders
 
-With many keys, `group` keeps the Options+ action picker usable, for example by floor and room:
+With many keys, `group` keeps the Options+ action picker usable, for example by floor and room
+(auto-discovery sets it for you):
 
 ```json
 { "entity": "light.kitchen_cabinets", "label": "Cabinets", "group": "1. First Floor###Kitchen" },

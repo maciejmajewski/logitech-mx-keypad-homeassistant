@@ -5,9 +5,10 @@
 // file takes effect within a couple of seconds; when the list of keys changes
 // the plugin restarts itself once so the Options+ picker follows.
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { normalizeAuto, type AutoOptions } from './discover.ts';
 
 export const CONFIG_PATH = process.env.HOME_ASSISTANT_CONFIG ?? join(homedir(), '.config/logitech-options-plus-home-assistant/config.json');
 
@@ -44,9 +45,12 @@ export type Config = {
   // How many entities get keys (default MAX_ENTITIES).
   maxEntities: number;
   entities: EntitySpec[];
+  // Auto-discovery from the Home Assistant registries (see discover.ts);
+  // undefined when off.
+  auto: AutoOptions | undefined;
 };
 
-export const EMPTY_CONFIG: Config = { url: undefined, token: undefined, reconnectMs: 3000, maxEntities: MAX_ENTITIES, entities: [] };
+export const EMPTY_CONFIG: Config = { url: undefined, token: undefined, reconnectMs: 3000, maxEntities: MAX_ENTITIES, entities: [], auto: undefined };
 
 export function loadRaw(path = CONFIG_PATH): Record<string, unknown> {
   if (!existsSync(path)) return {};
@@ -135,6 +139,7 @@ export function normalizeConfig(raw: Record<string, unknown>, env: NodeJS.Proces
     reconnectMs: reconnect,
     maxEntities,
     entities: normalizeEntities(raw.entities, maxEntities),
+    auto: normalizeAuto(raw.auto),
   };
 }
 
@@ -181,6 +186,36 @@ export class ConfigSource {
 export function keysChanged(a: Config, b: Config): boolean {
   const key = (c: Config) => c.entities.map((e) => `${e.entity}=${e.label ?? ''}=${e.group ?? ''}`).sort().join('\n');
   return key(a) !== key(b);
+}
+
+// Keys found by auto-discovery, cached next to the config so they can be
+// registered at startup, before Home Assistant is reachable. No secrets in it.
+export const DISCOVERED_PATH = join(dirname(CONFIG_PATH), 'discovered.json');
+
+export function loadDiscovered(path = DISCOVERED_PATH): EntitySpec[] {
+  const raw = loadRaw(path);
+  return normalizeEntities(raw.entities, MAX_ENTITIES_LIMIT);
+}
+
+export function saveDiscovered(specs: EntitySpec[], path = DISCOVERED_PATH): void {
+  const entities = specs.map(({ entity, label, group }) => ({ entity, label, ...(group ? { group } : {}) }));
+  const temp = `${path}.tmp`;
+  writeFileSync(temp, JSON.stringify({ note: 'Written by the Home Assistant plugin (auto-discovery); edits are overwritten.', entities }, null, 2) + '\n');
+  renameSync(temp, path);
+}
+
+// The keys to register: the configured entities first (they win, with their
+// custom labels and services), then discovered ones, up to maxEntities.
+// Discovered keys only count while `auto` is on.
+export function withDiscovered(config: Config, discovered: EntitySpec[]): Config {
+  if (!config.auto || !discovered.length) return config;
+  const listed = new Set(config.entities.map((e) => e.entity));
+  const extra = discovered.filter((e) => !listed.has(e.entity));
+  const entities = [...config.entities, ...extra];
+  if (entities.length > config.maxEntities) {
+    console.warn(`auto: ${entities.length} keys found, only the first ${config.maxEntities} get keys (raise "maxEntities" for more)`);
+  }
+  return { ...config, entities: entities.slice(0, config.maxEntities) };
 }
 
 // Asks the Plugin Service to restart this plugin: after a config change, so

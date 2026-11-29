@@ -5,11 +5,14 @@ import { createActions, entityActionName, Store, type PluginTile } from './src/a
 import { writeActionAssets } from './src/assets.ts';
 import { installDropSignal, recoverOnDisconnect } from './src/connection.ts';
 import { installBridge, type Notify } from './src/bridge.ts';
-import { CONFIG_PATH, ConfigSource, keysChanged, requestPluginReload, type Config } from './src/config.ts';
+import { CONFIG_PATH, ConfigSource, DISCOVERED_PATH, keysChanged, loadDiscovered, requestPluginReload, saveDiscovered, withDiscovered, type Config } from './src/config.ts';
+import { discover } from './src/discover.ts';
 import { HaClient } from './src/ha.ts';
 
+// Keys from auto-discovery, as of the last run (see runDiscovery below).
+let discovered = loadDiscovered();
 const source = new ConfigSource(CONFIG_PATH, onConfigChange);
-const store = new Store(source.current());
+const store = new Store(withDiscovered(source.current(), discovered));
 console.info(`Home Assistant starting; config: ${CONFIG_PATH}; url: ${store.config.url ?? 'unset'}`);
 
 // Options+ looks for a key's icon and picker symbol by action name, so the
@@ -83,6 +86,7 @@ function connect(config: Config) {
       store.haVersion = version;
       console.info(`subscribed to Home Assistant ${version} at ${next.url}`);
       repaint();
+      scheduleDiscovery(0);
     },
     onAuthInvalid: (message) => {
       store.status = 'auth';
@@ -94,6 +98,8 @@ function connect(config: Config) {
       console.warn(`Home Assistant connection lost: ${reason}; reconnecting`);
       repaint();
     },
+    // Registry events only matter (and are only subscribed to) with auto on.
+    ...(config.auto ? { onRegistryChanged: () => scheduleDiscovery(3000) } : {}),
   }, { reconnectMs: config.reconnectMs });
   client = next;
   store.caller = next;
@@ -101,17 +107,49 @@ function connect(config: Config) {
   repaint();
 }
 
-function onConfigChange(next: Config, previous: Config) {
+function onConfigChange(nextFile: Config, previousFile: Config) {
+  const previous = store.config;
+  const next = withDiscovered(nextFile, discovered);
   store.config = next;
-  if (next.url !== previous.url || next.token !== previous.token || next.reconnectMs !== previous.reconnectMs) {
+  if (nextFile.url !== previousFile.url || nextFile.token !== previousFile.token || nextFile.reconnectMs !== previousFile.reconnectMs) {
     connect(next);
   } else if (client?.ready) {
     // New entities need their current state: the cheapest way is a fresh
-    // get_states, which a reconnect gives us.
+    // get_states, which a reconnect gives us. It also re-runs discovery.
     client.reconnect();
   }
   if (keysChanged(next, previous)) requestPluginReload('entity config changed; reloading the plugin so Options+ shows the new names');
   repaint();
+}
+
+// Auto-discovery: after connecting and whenever a registry changes (debounced,
+// since Home Assistant sends bursts), rebuild the key list from the registries.
+// The result is cached in DISCOVERED_PATH; when it differs from the keys
+// registered now, the plugin reloads so the new keys register.
+let discoveryTimer: NodeJS.Timeout | undefined;
+function scheduleDiscovery(delayMs: number) {
+  if (!source.current().auto) return;
+  clearTimeout(discoveryTimer);
+  discoveryTimer = setTimeout(() => void runDiscovery(), delayMs);
+}
+
+async function runDiscovery() {
+  const config = source.current();
+  const ha = client;
+  if (!config.auto || !ha?.ready) return;
+  try {
+    const [registries, states] = await Promise.all([ha.registries(), ha.states()]);
+    const found = discover(registries, new Map(states.map((s) => [s.entity_id, s])), config.auto);
+    const next = withDiscovered(config, found);
+    if (!keysChanged(next, store.config)) return;
+    discovered = found;
+    saveDiscovered(found);
+    store.config = next;
+    console.info(`auto: ${found.length} keys from Home Assistant (saved to ${DISCOVERED_PATH})`);
+    requestPluginReload('Home Assistant layout changed; reloading the plugin so Options+ shows the new keys');
+  } catch (error) {
+    console.warn(`auto-discovery failed: ${(error as Error).message}`);
+  }
 }
 
 // Poll the config file's mtime; cheap, and it also catches editors that
