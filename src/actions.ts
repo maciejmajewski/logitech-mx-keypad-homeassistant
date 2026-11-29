@@ -10,7 +10,7 @@ import { BLANK, connectionImage, faceImage, labelText, type ConnectionStatus } f
 export const GROUP_STATUS = 'Home Assistant status';
 
 // Keys are grouped by domain in the Options+ picker: "Home Assistant lights",
-// "Home Assistant switches", and so on.
+// "Home Assistant switches", and so on, unless the entity sets its own `group`.
 export function groupFor(entityId: string): string {
   const domain = domainOf(entityId).replace(/_/g, ' ');
   const plural = domain.endsWith('s') ? domain : /(ch|sh|x)$/.test(domain) ? `${domain}es` : `${domain}s`;
@@ -118,7 +118,7 @@ export class EntityKey extends CommandAction implements Tile {
     this.store = store;
     this.entity = spec.entity;
     this.name = entityActionName(spec.entity);
-    this.groupName = groupFor(spec.entity);
+    this.groupName = spec.group ?? groupFor(spec.entity);
     this.displayName = spec.label ?? spec.entity.split('.')[1]?.replace(/_/g, ' ') ?? spec.entity;
     this.description = `${spec.service ? `Call ${spec.service} on` : 'Toggle'} ${spec.entity}; the key shows its current state`;
   }

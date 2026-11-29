@@ -25,6 +25,8 @@ It was developed and tested on macOS only.
   API, so a light switched from the wall repaints its key within a few hundred milliseconds.
 - A connection key that shows whether the plugin is subscribed and reconnects on press.
 - Configured in one JSON file; edits apply within seconds without restarting Options+.
+- Optional auto-discovery: keys for whole floors or rooms straight from Home Assistant, in
+  picker folders by floor, room and device, kept in sync as the house changes.
 - No native dependencies: a single bundled Node.js file renders the key faces itself.
 
 ## Examples
@@ -144,17 +146,77 @@ because it creates a new group.
 | `url` | Base URL of Home Assistant, with the port if it is not the default. `http` and `https` both work; the plugin talks to `/api/websocket`. Also `HOME_ASSISTANT_URL` in the environment. |
 | `token` | A long-lived access token: in Home Assistant open your profile, **Security**, **Long-lived access tokens**, **Create token**. Also `HOME_ASSISTANT_TOKEN`, or `tokenFile` with a path to a file holding just the token. |
 | `reconnectMs` | Delay before the first reconnect after a drop (default 3000); it doubles per failed attempt up to 30 s. |
-| `entities` | One key each (up to 64; duplicates are dropped). An entry is an entity id, or an object with: |
+| `maxEntities` | How many entities get keys (default 64, at most 512). |
+| `entities` | One key each (up to `maxEntities`; duplicates are dropped). An entry is an entity id, or an object with: |
 | `entity` | The entity id (`domain.object_id`). |
 | `label` | Shown under the key and in the picker. Defaults to the entity's friendly name. |
 | `icon` | Glyph override: a glyph name or an `mdi:` name (see Icons). |
 | `service` | Service to call instead of the default, as `domain.service`. |
 | `data` | Service data merged into the call. |
+| `group` | Picker folder for the key, e.g. `"First Floor###Kitchen"`; `###` nests folders (see below). Defaults to a folder per domain, such as "Home Assistant lights". |
 
 Edits to the file apply within two seconds: a changed `url` or `token` reconnects, and when
-an entity is added, removed or relabelled the plugin restarts itself once so the new set of
-keys registers and the Options+ picker follows (Options+ may need to be reopened to refresh
-its list).
+an entity is added, removed, relabelled or moved to another `group` the plugin restarts itself
+once so the new set of keys registers and the Options+ picker follows (Options+ may need to be
+reopened to refresh its list).
+
+### Auto-discovery
+
+Instead of listing entities by hand, the plugin can build the keys from Home Assistant's
+floors, areas and devices, and keep them in sync:
+
+```json
+{
+  "url": "https://homeassistant.example.pl/",
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "maxEntities": 256,
+  "auto": { "floors": ["Ground Floor", "First Floor"], "stripPrefixes": ["Hue"] }
+}
+```
+
+`"auto": true` takes everything with the defaults. The object form takes:
+
+| Field | Meaning |
+| --- | --- |
+| `floors`, `areas` | Which floors and areas get keys, by name or id. Both empty: all of them. |
+| `domains` | Entity domains that get keys. Default: lights, switches, fans, covers, locks, climate, media players, humidifiers, vacuums, valves, water heaters, sirens, scenes, scripts and input booleans. Buttons are left out unless listed, so maintenance buttons ("Reset filter") don't end up on keys by accident. |
+| `exclude` | Entity ids that never get a key. |
+| `numberFloors` | Prefix floors with their position in Home Assistant, "1. Ground Floor", so the picker keeps Home Assistant's floor order (default `true`). |
+| `stripPrefixes` | Brand names dropped from the start of device names, e.g. `["Hue", "LIFX"]`. |
+
+Each key goes into a picker folder `Floor###Area`, and into `Floor###Area###Device` when the
+device has more than one key. Hidden, disabled, configuration and diagnostic entities are
+skipped. Names lose the area's name: "Kitchen Ceiling Lights" in the Kitchen folder shows as
+"Ceiling Lights". Add other names a room goes by (say "Study" for "Office") as **aliases** on
+the area in Home Assistant, and they are dropped too.
+
+Entries in `entities` still work alongside `auto` and win over discovered ones, which is how
+to give a discovered key a custom label, icon or service. The discovered list is cached in
+`discovered.json` next to the config, so keys register at startup before Home Assistant is
+reachable. When an area, device or entity changes in Home Assistant, the plugin updates the
+list and restarts itself once.
+
+### Picker folders
+
+With many keys, `group` keeps the Options+ action picker usable, for example by floor and room
+(auto-discovery sets it for you):
+
+```json
+{ "entity": "light.kitchen_cabinets", "label": "Cabinets", "group": "1. First Floor###Kitchen" },
+{ "entity": "switch.fridge_power_cool", "label": "Power cool", "group": "1. First Floor###Kitchen###Fridge" }
+```
+
+Options+ decides how folders are shown, and a few of its limits matter here:
+
+- **At most three folder levels.** `A###B###C` with keys inside `C` works. With a fourth level
+  the top folder appears but stays empty. Keep folders of different depths in separate
+  top-level folders.
+- **Folders are sorted alphabetically**, whatever order the plugin registers them in. Prefix
+  numbers ("1. Outdoors", "2. First Floor") to keep your own order.
+- **A folder without keys is not shown**, so a floor or room with no configured entities is
+  missing from the picker.
+- **No custom plugin settings.** The picker's **⋮ > Plugin settings** window is drawn by
+  Options+ (language and plugin info) and cannot hold plugin buttons.
 
 A rejected token is reported on the connection key and in the log and is not retried, because
 Home Assistant counts failed logins per IP address and can ban the address. Fix the token in
@@ -162,6 +224,23 @@ the file, or press the connection key to try again.
 
 Set `HOME_ASSISTANT_DEBUG=1` in the Plugin Service environment for SDK message traces, and
 `HOME_ASSISTANT_CONFIG` to use another config file.
+
+The file holds your token, so keep it readable by you only: `chmod 600` it.
+
+### Troubleshooting (macOS)
+
+- **Options+ hangs on "Reading permissions" at startup**, typically after many plugin reloads
+  in a row. Quitting Options+ does not help because its background agent keeps running.
+  Restarting the agent fixes it without a reboot:
+
+  ```sh
+  pkill -f '/Applications/logioptionsplus.app/'; pkill -f LogiPluginService
+  launchctl kickstart -k gui/$(id -u)/com.logi.cp-dev-mgr
+  open -a logioptionsplus
+  ```
+
+- On macOS 27 the Accessibility permission Options+ needs is called **Device Control and
+  Data Access** in System Settings > Privacy & Security.
 
 ## Keys
 
