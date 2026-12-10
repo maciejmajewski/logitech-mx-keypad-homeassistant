@@ -40,7 +40,7 @@
   },
   "dependencies": {
     "@logitech/plugin-sdk": "0.1.1",
-    "ws": "^8.18.3"
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@logitech/plugin-toolkit": "0.1.1",
