@@ -1,8 +1,8 @@
 # Home Assistant for the Logitech MX Creative Console
 
 A Logi Options+ plugin that exposes Home Assistant entities as live toggle buttons on the
-keys of the MX Creative Console. Built with the Node.js
-[Logi Actions SDK](https://logitech.github.io/actions-sdk-docs/nodejs/introduction/).
+keys of the MX Creative Console. Built with the C#
+[Logi Actions SDK](https://logitech.github.io/actions-sdk-docs/).
 
 ## Disclaimer
 
@@ -25,7 +25,7 @@ It was developed and tested on macOS only.
   API, so a light switched from the wall repaints its key within a few hundred milliseconds.
 - A connection key that shows whether the plugin is subscribed and reconnects on press.
 - Configured in one JSON file; edits apply within seconds without restarting Options+.
-- No native dependencies: a single bundled Node.js file renders the key faces itself.
+- One small .NET assembly without dependencies; it renders the key faces itself.
 
 ## Examples
 
@@ -75,15 +75,16 @@ object form adds a label, an icon or a custom service.
 - The last key is the connection key, green while subscribed, with the Home Assistant
   version as its label.
 
-Regenerate the image with `npm run examples`.
-
 ## Requirements
 
-- Logi Options+ with a Logi Plugin Service that runs Node.js plugins.
-- Node.js 22 or newer, only to build from source. At runtime the Logi Plugin Service uses its own bundled Node.
+- macOS and Logi Options+ with Logi Plugin Service 6.4 or newer.
+- The [.NET SDK](https://dotnet.microsoft.com/download) 10 or newer, to build the plugin.
 - A Home Assistant instance reachable from this computer and a long-lived access token for it.
 
 ## Installation
+
+The plugin is not in Logitech's marketplace, so it runs as a locally built, unsigned plugin.
+The Plugin Service only loads those in developer mode.
 
 1. **Get a HA token.** In Home Assistant open your profile (bottom of the sidebar), the
    **Security** tab, **Long-lived access tokens**, **Create token**. Copy it; it is shown once.
@@ -100,11 +101,38 @@ Regenerate the image with `npm run examples`.
 
    Entity ids are listed in Home Assistant under **Settings**, **Devices & services**,
    **Entities**. See [Configuration](#configuration) for labels, icons and custom services.
-3. **Install the plugin.** Download `HomeAssistant-<version>.lplug4` from the
-   [latest release](https://github.com/maciejmajewski/logitech-mx-keypad-homeassistant/releases/latest)
-   and double-click it; Logi Options+ installs it. To build from source instead, see
-   [Development](#development).
-4. **Place the keys.** In Logi Options+ open your keypad, pick a profile and a page, and add
+3. **Turn on developer mode** with Logitech's plugin tool:
+
+   ```sh
+   dotnet tool install --global LogiPluginTool
+   logiplugintool devmode set true
+   ```
+
+   The tool targets .NET 10; with only a newer runtime installed, prefix its commands with
+   `DOTNET_ROLL_FORWARD=Major`. Options+ shows a red DEVELOPER MODE badge while the mode is
+   on. Without it the service rejects the plugin with "Plugin package verification failed"
+   and Options+ reports "Plugin was not loaded". (The same log line appears in developer mode
+   too; there it is harmless.)
+4. **Build and link the plugin:**
+
+   ```sh
+   git clone https://github.com/maciejmajewski/logitech-mx-keypad-homeassistant.git
+   cd logitech-mx-keypad-homeassistant
+   dotnet build src -p:Link=true
+   ```
+
+   This builds into `bin/Debug/`, writes
+   `~/Library/Application Support/Logi/LogiPluginService/Plugins/HomeAssistantPlugin.link`
+   pointing at it, and asks the Plugin Service to reload the plugin.
+5. **Restart the Plugin Service**, the first time only, so it notices the new link:
+
+   ```sh
+   killall LogiPluginService; sleep 2; open /Applications/Utilities/LogiPluginService.app
+   ```
+
+   The keypad goes blank for a few seconds while every plugin reloads. Later builds reload
+   the plugin by themselves.
+6. **Place the keys.** In Logi Options+ open your keypad, pick a profile and a page, and add
    actions from the **Home Assistant** groups: one group per domain ("Home Assistant lights"),
    one action per configured entity, plus **Home Assistant connection** under "Home Assistant
    status". Keys light up as soon as the plugin is subscribed.
@@ -152,7 +180,7 @@ because it creates a new group.
 | `data` | Service data merged into the call. |
 
 Edits to the file apply within two seconds: a changed `url` or `token` reconnects, and when
-an entity is added, removed or relabelled the plugin restarts itself once so the new set of
+an entity is added, removed or relabelled the plugin reloads itself once so the new set of
 keys registers and the Options+ picker follows (Options+ may need to be reopened to refresh
 its list).
 
@@ -160,8 +188,7 @@ A rejected token is reported on the connection key and in the log and is not ret
 Home Assistant counts failed logins per IP address and can ban the address. Fix the token in
 the file, or press the connection key to try again.
 
-Set `HOME_ASSISTANT_DEBUG=1` in the Plugin Service environment for SDK message traces, and
-`HOME_ASSISTANT_CONFIG` to use another config file.
+Set `HOME_ASSISTANT_CONFIG` in the Plugin Service environment to use another config file.
 
 ## Keys
 
@@ -233,8 +260,6 @@ The glyph is chosen the way the Home Assistant frontend chooses its icon, in thi
 | `house` | group | home |
 | `question` | anything else | |
 
-Run `npm run deck` to render every glyph and face variant into `deck.png`.
-
 ## How it works
 
 - On start the plugin opens one WebSocket to `/api/websocket`, authenticates with the token,
@@ -245,59 +270,44 @@ Run `npm run deck` to render every glyph and face variant into `deck.png`.
   `scene.turn_on`, `script.turn_on`, `button.press`, `automation.trigger`, `lock.lock` /
   `lock.unlock`, and `homeassistant.toggle` for anything else, always targeted at the one
   entity. The new state arrives back over the subscription.
-- On start the plugin writes an icon and a picker symbol SVG per configured entity into its
+- On load the plugin writes an icon and a picker symbol SVG per configured entity into its
   own package folder (`actionicons/`, `actionsymbols/`), named after the action, because
   Options+ finds them by name on disk.
-- Key faces are 80x80 PNGs rendered in-process (no native dependencies) from 16x16 pixel
-  glyphs; the connection key draws the Home Assistant logomark from a 48x48 mask generated
-  at build time (`scripts/gen-logo.ts`, needs `rsvg-convert` from librsvg). The Node SDK has no public image API, so `src/bridge.ts` answers the Plugin
-  Service's `GetActionImage` and `GetActionText` requests directly on the SDK's WebSocket
-  client and pushes `ActionImageChanged` events. This relies on private SDK internals;
-  `@logitech/plugin-sdk` is pinned to 0.1.1 and the bridge degrades to static icons with a
-  logged error if they change.
-- The SDK never reconnects when its socket to the Plugin Service drops (seen after a wake from
-  sleep), and the service only respawns a plugin whose process has died, so a plugin with a
-  dead socket would stay deaf until reloaded by hand. Exiting is not enough either: the service
-  respawns the process and completes the handshake but never fetches a key face again, so every
-  key shows its static icon. `src/connection.ts` therefore asks for the reload deeplink on close
-  or error (the same request a config change makes), repeats it twice if nothing happens, and
-  only then exits. `kill -USR2 <plugin pid>` drops the socket on purpose to test this.
+- Key faces are 80x80 PNGs rendered in-process from 16x16 pixel glyphs (`src/Icons.cs`); the
+  connection key draws the Home Assistant logomark from a 48x48 mask (`src/Logo.cs`). The
+  service asks each key for its image and text, and the plugin tells it which key changed.
+- The plugin runs inside the Plugin Service and registers one action per configured entity,
+  under the entity's action name.
 
 ## Development
 
-### Installation from source
-
 ```sh
-git clone https://github.com/maciejmajewski/logitech-mx-keypad-homeassistant.git
-cd logitech-mx-keypad-homeassistant
-npm install
-npm run build
-npm run link      # symlinks dist/ into the Plugin Service's plugin folder and reloads the plugin
-npm run unlink    # removes the symlink again
+dotnet test                      # xUnit tests in tests/
+dotnet build src -p:Link=true    # rebuild and reload the plugin
+bash scripts/release.sh --dry-run   # test, build Release and pack HomeAssistant-<version>.lplug4
+bash scripts/release.sh          # the same, then tag v<version> and publish a GitHub release
 ```
 
-A linked development build and an installed package cannot coexist under the same plugin
-name: Options+ reports "Installation failed" (the service log says "Error uninstalling old
-version of plugin") when a `.lplug4` is installed while the symlink is in place. Run
-`npm run unlink` before installing a package, and uninstall the package from Options+ before
-linking again.
+The logic lives in plain classes that know nothing of the SDK (`src/Ha.cs` for the protocol,
+`src/Faces.cs` and `src/Tiles.cs` for what a key shows, `src/Keys.cs` for the keys);
+`src/HaKey.cs` is the one adapter to the SDK and `src/HomeAssistantPlugin.cs` wires
+everything up. The tests include a fake Home Assistant (a local WebSocket server) that drives
+the full authenticate, subscribe, toggle and reconnect flow.
 
-### Scripts
+Two things the Plugin Service requires of the assembly, neither documented: a
+`ClientApplication` subclass (`src/HomeAssistantApplication.cs`, empty here because the plugin
+is tied to no app), and a parameterless constructor on every command class, because the
+service creates one instance of each itself (`HaKey` has a hidden, inert one).
 
-```sh
-npm run typecheck
-npm run watch        # rebuild, relink and reload on every change
-npm test             # node --test over tests/**/*.test.ts (TypeScript, no build step)
-npm run build:pack   # build and pack HomeAssistant.lplug4 for distribution
-npm run icons        # regenerate Icon256x256.png, src/logo.ts and the connection key's SVGs (needs rsvg-convert)
-npm run deck         # render every glyph and face variant to deck.png
-npm run examples     # render docs/examples.png for the README
-npm run smoke        # build, then run dist/ against a fake Plugin Service and a fake Home Assistant
-npm run release      # tag v<version>, build the .lplug4 and publish it as a GitHub release (--dry-run to only build)
-```
+A package built by the release script is unsigned too, so it still needs developer mode on
+the machine that installs it. A linked build and an installed package cannot coexist under
+the same plugin name: remove
+`~/Library/Application Support/Logi/LogiPluginService/Plugins/HomeAssistantPlugin.link`
+before installing a package.
 
-The tests include a fake Home Assistant (a local `ws` server) that drives the full
-authenticate, subscribe, toggle and reconnect flow.
+The plugin was first written in TypeScript on Logitech's Node.js SDK. Logitech ended support
+for that SDK and Plugin Service 6.5 no longer loads Node.js plugins, so it was ported to C#.
+Keys keep their action names, so keys placed with the Node.js version keep working.
 
 ## Licence
 

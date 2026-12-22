@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Builds the plugin package and publishes it as a GitHub release.
 #
-#   npm run release            # tag v<version>, push it, create the release with the .lplug4
-#   npm run release -- --dry-run   # everything except tagging, pushing and publishing
+#   bash scripts/release.sh             # tag v<version>, push it, create the release with the .lplug4
+#   bash scripts/release.sh --dry-run   # everything except tagging, pushing and publishing
 #
-# The version comes from package.json and must match package/metadata/LoupedeckPackage.yaml.
-# Requires a clean working tree on main that is in sync with origin, and the gh CLI logged in.
+# The version comes from package/metadata/LoupedeckPackage.yaml.
+# Requires the .NET SDK and logiplugintool, a clean working tree on main that is in sync
+# with origin, and the gh CLI logged in.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -18,16 +19,13 @@ for arg in "$@"; do
   esac
 done
 
-version=$(node -p "require('./package.json').version")
-manifest_version=$(sed -n 's/^version: *//p' package/metadata/LoupedeckPackage.yaml)
+# logiplugintool targets .NET 10; this lets it run on a newer runtime too.
+export DOTNET_ROLL_FORWARD=Major
+
+version=$(sed -n 's/^version: *//p' package/metadata/LoupedeckPackage.yaml)
 name=$(sed -n 's/^name: *//p' package/metadata/LoupedeckPackage.yaml)
 tag="v$version"
 asset="$name-$version.lplug4"
-
-if [ "$version" != "$manifest_version" ]; then
-  echo "package.json says $version but LoupedeckPackage.yaml says $manifest_version; align them first" >&2
-  exit 1
-fi
 
 if ! $dry_run; then
   if [ -n "$(git status --porcelain)" ]; then
@@ -45,7 +43,7 @@ if ! $dry_run; then
     exit 1
   fi
   if git rev-parse -q --verify "refs/tags/$tag" >/dev/null || git ls-remote --exit-code --tags origin "$tag" >/dev/null 2>&1; then
-    echo "tag $tag already exists; bump the version in package.json and LoupedeckPackage.yaml" >&2
+    echo "tag $tag already exists; bump the version in LoupedeckPackage.yaml" >&2
     exit 1
   fi
   if gh release view "$tag" >/dev/null 2>&1; then
@@ -54,17 +52,20 @@ if ! $dry_run; then
   fi
 fi
 
-echo "==> $name $version: typecheck, test, build"
-npm run typecheck
-npm test
-npm run build:pack
-mv -f "$name.lplug4" "$asset"
+echo "==> $name $version: test, build, pack"
+dotnet test
+rm -rf bin/Release
+dotnet build src -c Release
+logiplugintool pack ./bin/Release/ "./$asset"
+logiplugintool verify "./$asset"
 echo "==> packaged $asset ($(du -h "$asset" | cut -f1))"
 
 notes=$(cat <<NOTES
-Download \`$asset\` and double-click it to install the plugin into Logi Options+. If a
-development build is linked (\`npm run link\`), unlink it first or the installation fails.
-Then write \`~/.config/logitech-options-plus-home-assistant/config.json\` as described in the
+The package is unsigned: the Logi Plugin Service loads it only in developer mode
+(\`logiplugintool devmode set true\`). Building from source is the documented way to install;
+see the README. To install this package instead, remove a linked development build first
+(\`HomeAssistantPlugin.link\` in the Plugin Service's Plugins folder), then double-click
+\`$asset\`. Write \`~/.config/logitech-options-plus-home-assistant/config.json\` as described in the
 [README](https://github.com/maciejmajewski/logitech-mx-keypad-homeassistant#installation)
 and add keys from the Home Assistant groups in Options+.
 NOTES

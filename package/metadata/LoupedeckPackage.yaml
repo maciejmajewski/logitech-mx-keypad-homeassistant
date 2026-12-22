@@ -9,22 +9,17 @@ name: HomeAssistant
 displayName: Home Assistant
 description: Live Home Assistant entity tiles on the MX Creative Console; one press toggles the entity, the key face follows its state over the Home Assistant WebSocket API.
 
-# Keep in sync with package.json.
-version: 0.1.0
+version: 0.2.0
 
 author: Maciej Majewski
 copyright: Copyright © 2026 Maciej Majewski
-minimumLoupedeckVersion: 6.3
+minimumLoupedeckVersion: 6.4
 
-pluginType: remote
-pluginRuntime: nodejs
-entryPoint: index.mjs
+pluginFileName: HomeAssistantPlugin.dll
 
-# Developed and tested on macOS; nothing in the plugin is platform-specific
-# (Node.js, pure-JS rendering, a WebSocket to Home Assistant), so Windows is
-# declared too, untested.
-pluginFolderMac: .
-pluginFolderWin: .
+# Developed and tested on macOS only. Omitting pluginFolderWin marks Windows
+# as unsupported.
+pluginFolderMac: bin
 
 # MX Creative Keypad: nine LCD keys, all command actions.
 supportedDevices:

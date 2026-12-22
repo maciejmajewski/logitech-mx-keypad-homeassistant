@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/HomeAssistantPlugin.csproj" />
+  <Project Path="tests/HomeAssistant.Tests.csproj" />
+</Solution>

@@ -1,0 +1,10 @@
+<Project>
+
+  <!-- LogiPluginApi drags in StyleCop as a dependency; these projects do not follow its rules. -->
+  <Target Name="DropStyleCop" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('StyleCop'))" />
+    </ItemGroup>
+  </Target>
+
+</Project>
