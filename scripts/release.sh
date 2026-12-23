@@ -19,8 +19,22 @@ for arg in "$@"; do
   esac
 done
 
+# The .NET installer and `dotnet tool install` put these outside the PATH of
+# non-login shells.
+PATH="$PATH:/usr/local/share/dotnet:$HOME/.dotnet/tools"
 # logiplugintool targets .NET 10; this lets it run on a newer runtime too.
-export DOTNET_ROLL_FORWARD=Major
+export DOTNET_ROLL_FORWARD=Major DOTNET_NOLOGO=1
+
+for tool in dotnet logiplugintool; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "$tool not found; see Installation in the README" >&2
+    exit 1
+  fi
+done
+if ! $dry_run && ! command -v gh >/dev/null; then
+  echo "gh not found; it publishes the release" >&2
+  exit 1
+fi
 
 version=$(sed -n 's/^version: *//p' package/metadata/LoupedeckPackage.yaml)
 name=$(sed -n 's/^name: *//p' package/metadata/LoupedeckPackage.yaml)
