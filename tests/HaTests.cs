@@ -27,7 +27,7 @@ public class HaTests
     {
         var sent = new List<string>();
         var log = new List<string>();
-        var session = new HaSession(sent.Add, "tok", Handlers(log), 1000);
+        var session = new HaSession(text => Add(sent, text), "tok", Handlers(log), 1000);
 
         session.Receive("""{"type":"auth_required","ha_version":"2026.9.1"}""");
         Assert.Equal("""{"type":"auth","access_token":"tok"}""", sent[0]);
@@ -38,7 +38,10 @@ public class HaTests
         Assert.Equal("""{"id":2,"type":"subscribe_events","event_type":"state_changed"}""", sent[2]);
         Assert.False(session.Ready);
         session.Receive("""{"id":2,"type":"result","success":true,"result":null}""");
-        await Until(() => session.Ready);
+
+        // The session is ready a moment before it says so.
+        await Until(() => log.Count == 2);
+        Assert.True(session.Ready);
         Assert.Equal(["states light.k=on", "ready 2026.9.1"], log);
 
         session.Receive(Changed(2, "light.k", Light, LightOff));
@@ -111,7 +114,7 @@ public class HaTests
         Assert.Equal(1, ha.Connections);
 
         ha.DropAll();
-        await Until(() => ha.Connections == 2 && client.Ready);
+        await Until(() => ha.Connections == 2 && events.Count == 6);
         Assert.Equal(["down socket closed", "states 1", "ready 2026.9.1"], events.Skip(3));
         await client.CallService("light", "toggle", "light.k");
         Assert.Equal(2, ha.Calls.Count);
@@ -172,11 +175,20 @@ public class HaTests
 
     private static SessionHandlers Handlers(List<string> log) => new()
     {
-        OnStates = states => log.Add("states " + string.Join(",", states.Select(s => $"{s.EntityId}={s.State}"))),
-        OnStateChanged = change => log.Add($"changed {change.EntityId}={change.NewState?.State}"),
-        OnReady = version => log.Add($"ready {version}"),
-        OnAuthInvalid = message => log.Add($"auth_invalid {message}"),
+        OnStates = states => Add(log, "states " + string.Join(",", states.Select(s => $"{s.EntityId}={s.State}"))),
+        OnStateChanged = change => Add(log, $"changed {change.EntityId}={change.NewState?.State}"),
+        OnReady = version => Add(log, $"ready {version}"),
+        OnAuthInvalid = message => Add(log, $"auth_invalid {message}"),
     };
+
+    // The session calls back from the thread pool as well as from the test.
+    private static void Add(List<string> list, string item)
+    {
+        lock (list)
+        {
+            list.Add(item);
+        }
+    }
 
     private static async Task Until(Func<bool> condition)
     {
